@@ -1,0 +1,16 @@
+.venv/
+__pycache__/
+*.pyc
+outputs/
+runs/
+*.mp4
+*.avi
+*.mov
+*.csv
+*.json
+.DS_Store
+.vscode/
+
+models/*.pt
+models/*.onnx
+models/*.engine
