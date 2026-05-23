@@ -1,4 +1,4 @@
-"""Run YOLOv8 object detection and tracking on a video file."""
+"""Run YOLOv8 object detection and tracking on video or camera input."""
 
 from __future__ import annotations
 
@@ -13,6 +13,7 @@ from utils import CSV_COLUMNS, build_csv_rows, ensure_parent_dir, resolve_path, 
 
 
 def main() -> int:
+    input_source = config.INPUT_SOURCE.strip().lower()
     output_video_path = resolve_path(config.OUTPUT_VIDEO_PATH)
     output_csv_path = resolve_path(config.OUTPUT_CSV_PATH)
     output_summary_path = resolve_path(config.OUTPUT_SUMMARY_PATH)
@@ -25,8 +26,12 @@ def main() -> int:
         print(f"Model not found: {config.MODEL_PATH}")
         return 1
 
-    if not video_path.exists():
-        print(f"Video not found: {config.VIDEO_PATH}")
+    if input_source not in {"video", "camera"}:
+        print('Invalid INPUT_SOURCE. Use "video" or "camera".')
+        return 1
+
+    if input_source == "video" and not video_path.exists():
+        print(f"Video file not found: {config.VIDEO_PATH}")
         return 1
 
     import cv2
@@ -34,15 +39,11 @@ def main() -> int:
     from preprocessing import preprocess_frame
     from visualizer import draw_results
 
-    capture = cv2.VideoCapture(str(video_path))
-    if not capture.isOpened():
-        print(f"Could not open video: {config.VIDEO_PATH}")
+    capture = open_input_source(cv2, input_source, video_path)
+    if capture is None:
         return 1
 
-    total_frames = int(capture.get(cv2.CAP_PROP_FRAME_COUNT))
-    source_fps = capture.get(cv2.CAP_PROP_FPS) or 30.0
-    width = int(capture.get(cv2.CAP_PROP_FRAME_WIDTH))
-    height = int(capture.get(cv2.CAP_PROP_FRAME_HEIGHT))
+    total_frames, source_fps, width, height = get_source_properties(cv2, capture, input_source)
 
     detector = YOLODetector(model_path)
     fallback_tracker = ObjectTracker()
@@ -55,7 +56,7 @@ def main() -> int:
         fourcc = cv2.VideoWriter_fourcc(*"mp4v")
         writer = cv2.VideoWriter(str(output_video_path), fourcc, source_fps, (width, height))
         if not writer.isOpened():
-            capture.release()
+            release_resources(cv2, capture, writer, None)
             print(f"Could not create output video: {config.OUTPUT_VIDEO_PATH}")
             return 1
 
@@ -68,6 +69,7 @@ def main() -> int:
         write_csv_header(csv_writer)
 
     frame_no = 0
+    stream_start_time = time.perf_counter()
 
     try:
         while True:
@@ -105,7 +107,7 @@ def main() -> int:
                 visualized_frame = cv2.resize(visualized_frame, (width, height))
 
             if csv_writer is not None:
-                time_sec = frame_no / source_fps
+                time_sec = get_frame_time(frame_no, source_fps, input_source, stream_start_time)
                 for row in build_csv_rows(frame_no, time_sec, detections, current_fps):
                     csv_writer.writerow(row)
 
@@ -123,18 +125,12 @@ def main() -> int:
                     {detection.get("track_id") for detection in detections if detection.get("track_id") is not None}
                 )
                 print(
-                    f"frame={frame_no}, detections={len(detections)}, "
+                    f"frame={frame_no}, source={input_source}, detections={len(detections)}, "
                     f"tracks={track_count}, fps={current_fps:.1f}, avg_conf={avg_conf:.2f}"
                 )
 
     finally:
-        capture.release()
-        if writer is not None:
-            writer.release()
-        if csv_file is not None:
-            csv_file.close()
-        if config.SHOW_WINDOW:
-            cv2.destroyAllWindows()
+        release_resources(cv2, capture, writer, csv_file)
 
     if config.WRITE_SUMMARY:
         metrics.write_summary(output_summary_path)
@@ -153,6 +149,62 @@ def main() -> int:
         f"total_tracks={summary['total_tracks']}"
     )
     return 0
+
+
+def open_input_source(cv2, input_source: str, video_path):
+    """Open video file or camera according to config.py."""
+    if input_source == "video":
+        if not video_path.exists():
+            print(f"Video file not found: {config.VIDEO_PATH}")
+            return None
+
+        capture = cv2.VideoCapture(str(video_path))
+        if not capture.isOpened():
+            capture.release()
+            print(f"Could not open video file: {config.VIDEO_PATH}")
+            return None
+        return capture
+
+    capture = cv2.VideoCapture(config.CAMERA_INDEX)
+    capture.set(cv2.CAP_PROP_FRAME_WIDTH, config.CAMERA_WIDTH)
+    capture.set(cv2.CAP_PROP_FRAME_HEIGHT, config.CAMERA_HEIGHT)
+    capture.set(cv2.CAP_PROP_FPS, config.CAMERA_FPS)
+
+    if not capture.isOpened():
+        capture.release()
+        print("Camera could not be opened. Check CAMERA_INDEX.")
+        return None
+
+    return capture
+
+
+def get_source_properties(cv2, capture, input_source: str) -> tuple[int, float, int, int]:
+    """Read frame count, FPS and frame size from the active source."""
+    total_frames = int(capture.get(cv2.CAP_PROP_FRAME_COUNT)) if input_source == "video" else 0
+    source_fps = capture.get(cv2.CAP_PROP_FPS) or config.CAMERA_FPS
+    width = int(capture.get(cv2.CAP_PROP_FRAME_WIDTH)) or config.CAMERA_WIDTH
+    height = int(capture.get(cv2.CAP_PROP_FRAME_HEIGHT)) or config.CAMERA_HEIGHT
+
+    return total_frames, float(source_fps), width, height
+
+
+def get_frame_time(frame_no: int, source_fps: float, input_source: str, stream_start_time: float) -> float:
+    """Calculate frame time in seconds for CSV logging."""
+    if input_source == "camera":
+        return time.perf_counter() - stream_start_time
+
+    return frame_no / source_fps
+
+
+def release_resources(cv2, capture, writer, csv_file) -> None:
+    """Release OpenCV and file resources safely."""
+    if capture is not None:
+        capture.release()
+    if writer is not None:
+        writer.release()
+    if csv_file is not None:
+        csv_file.close()
+    cv2.destroyAllWindows()
 
 
 def _average_confidence(detections) -> float:
