@@ -117,5 +117,4 @@ Press `q` to quit safely while the display window is active.
 
 - The trained model file is not included in the public repository.
 - Large videos, model weights, and output files are ignored by `.gitignore`.
-- This project does not include drone control, PID control, flight commands, Jetson deployment, or Teknofest-specific rules.
-- It is a course project prototype for object detection and tracking.
+
